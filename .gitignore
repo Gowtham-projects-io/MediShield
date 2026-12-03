@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Secrets & local env
+.env
+backend/.env
+frontend/.env
+backend/serviceAccountKey.json
+backend/pyrefly.toml
+.vscode/
+*service-account*.json
+# Firebase init root artifacts (not part of backend/frontend)
+/package.json
+/package-lock.json
+/functions/
+
+# Firebase debug logs & cache
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+.firebase/

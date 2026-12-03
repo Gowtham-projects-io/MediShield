@@ -1,0 +1,179 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // -------------------------------------------------------------------------
+    // Helper Functions
+    // -------------------------------------------------------------------------
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function userExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function currentUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveUser() {
+      return isAuthenticated()
+        && userExists()
+        && currentUserData().isActive == true;
+    }
+
+    // Require BOTH custom claim role AND Firestore user doc role to match
+    function hasRole(role) {
+      return isActiveUser()
+        && request.auth.token.role == role
+        && currentUserData().role == role;
+    }
+
+    function isAdmin() {
+      return hasRole('admin');
+    }
+
+    function isDoctor() {
+      return hasRole('doctor');
+    }
+
+    function isNurse() {
+      return hasRole('nurse');
+    }
+
+    function isPatient() {
+      return hasRole('patient');
+    }
+
+    function patientDoc(patientId) {
+      return get(/databases/$(database)/documents/patients/$(patientId)).data;
+    }
+
+    // -------------------------------------------------------------------------
+    // Users Collection
+    // - Never allow users to self-assign roles, permissions, or active state.
+    // - Account creation and role assignment are handled exclusively by
+    //   FastAPI using the Firebase Admin SDK.
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow read: if isActiveUser() && (request.auth.uid == userId || isAdmin());
+
+      allow create: if false;
+
+      allow update: if isActiveUser() && (
+        isAdmin()
+        || (
+          request.auth.uid == userId
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['displayName', 'phone', 'updatedAt'])
+        )
+      );
+
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Patients Collection
+    // - Admin: full read & assignment/creation
+    // - Doctor: read & update clinical diagnosis/history/instructions for assigned patients
+    // - Nurse: read & update vitals/status for assigned patients
+    // - Patient: read ONLY their own patient record
+    // -------------------------------------------------------------------------
+    match /patients/{patientId} {
+      allow read: if isActiveUser() && (
+        isAdmin()
+        || (isDoctor() && resource.data.assignedDoctorId == request.auth.uid)
+        || (isNurse() && resource.data.assignedNurseId == request.auth.uid)
+        || (isPatient() && resource.data.userId == request.auth.uid)
+      );
+
+      allow create: if isAdmin();
+
+      allow update: if isActiveUser() && (
+        isAdmin()
+        || (
+          isDoctor()
+          && resource.data.assignedDoctorId == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['diagnoses', 'medicalHistory', 'medicalInstructions', 'status', 'updatedAt'])
+        )
+        || (
+          isNurse()
+          && resource.data.assignedNurseId == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['latestVitals', 'vitalsHistory', 'status', 'updatedAt'])
+        )
+      );
+
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Prescriptions Collection
+    // - Admin: read all
+    // - Doctor: read/create/update prescriptions for assigned patients
+    // - Nurse: read prescriptions (medical instructions) for assigned patients
+    // - Patient: read ONLY their own prescriptions
+    // -------------------------------------------------------------------------
+    match /prescriptions/{prescriptionId} {
+      allow read: if isActiveUser() && (
+        isAdmin()
+        || (isDoctor() && (
+          resource.data.doctorId == request.auth.uid
+          || patientDoc(resource.data.patientId).assignedDoctorId == request.auth.uid
+        ))
+        || (isNurse() && patientDoc(resource.data.patientId).assignedNurseId == request.auth.uid)
+        || (isPatient() && resource.data.patientUserId == request.auth.uid)
+      );
+
+      allow create: if isDoctor()
+        && request.resource.data.doctorId == request.auth.uid
+        && patientDoc(request.resource.data.patientId).assignedDoctorId == request.auth.uid;
+
+      allow update: if isDoctor()
+        && resource.data.doctorId == request.auth.uid
+        && request.resource.data.doctorId == resource.data.doctorId
+        && request.resource.data.patientId == resource.data.patientId;
+
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Appointments Collection
+    // - Admin: full read/write
+    // - Doctor: read/create/update own appointments
+    // - Nurse: read appointments where assigned
+    // - Patient: read ONLY their own appointments
+    // -------------------------------------------------------------------------
+    match /appointments/{appointmentId} {
+      allow read: if isActiveUser() && (
+        isAdmin()
+        || (isDoctor() && resource.data.doctorId == request.auth.uid)
+        || (isNurse() && resource.data.nurseId == request.auth.uid)
+        || (isPatient() && resource.data.patientUserId == request.auth.uid)
+      );
+
+      allow create, update: if isAdmin()
+        || (isDoctor() && request.resource.data.doctorId == request.auth.uid);
+
+      allow delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // Audit Logs Collection
+    // - Immutable from client SDKs; written strictly by FastAPI Admin SDK.
+    // - Readable only by Admins.
+    // -------------------------------------------------------------------------
+    match /audit_logs/{logId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
